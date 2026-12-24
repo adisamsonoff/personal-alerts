@@ -1,0 +1,34 @@
+name: Check Ontopo Availability
+
+on:
+  schedule:
+    # רץ כל 30 דקות בין 07:00 ל-23:43 שעון ישראל בחורף (5-21 UTC)
+    - cron: '13,43 5-21 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: repo-state-sync
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Process Telegram commands and check Ontopo
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 notify_ontopo.py
+
+      - name: Save state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add ontopo_data.json
+          git diff --staged --quiet || (git commit -m "Update Ontopo watches and state" && git pull --rebase --autostash && git push)
