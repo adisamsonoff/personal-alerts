@@ -21,7 +21,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           FORCE_NOTIFY: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
-        run: python3 notify.py
+        run: python3 notify_maccabident.py
 
       - name: Save state
         run: |
