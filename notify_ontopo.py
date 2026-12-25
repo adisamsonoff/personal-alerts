@@ -27,6 +27,13 @@ MAX_RANGE_DAYS = 90
 DEFAULT_ANY_DAYS = 14
 DEFAULT_WEEKDAY_WINDOW_DAYS = 60
 
+URL_SLUG_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?ontopo\.com/[^/\s]+/[^/\s]+/page/([A-Za-z0-9_-]+)/?(?:\?[^\s]*)?(?:#[^\s]*)?",
+    re.IGNORECASE,
+)
+LONG_NUMERIC_SLUG_RE = re.compile(r"(?<![A-Za-z0-9_])(\d{5,20})(?![A-Za-z0-9_])")
+ALNUM_SLUG_RE = re.compile(r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{4,20})(?![A-Za-z0-9_-])")
+
 DATE_TOKEN_RE = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?)"
 DATE_RANGE_RE = re.compile(rf"(?<![\d./-])({DATE_TOKEN_RE})\s*[-–]\s*({DATE_TOKEN_RE})(?![\d./-])")
 SINGLE_DATE_RE = re.compile(rf"(?<![\d./-])({DATE_TOKEN_RE})(?![\d./-])")
@@ -35,6 +42,11 @@ DURATION_RE = re.compile(
     re.IGNORECASE,
 )
 TIME_TOKEN_RE = r"\d{1,2}:?\d{2}"
+
+SIZE_NUMBER_RE = re.compile(
+    r"^(?:עבור\s+|ל-?\s*)?(\d+)\s*(?:אנשים|איש|סועדים|סועדות|מקומות|people|persons|guests|diners|pax)?$",
+    re.IGNORECASE,
+)
 
 # Python weekday(): Monday=0 ... Saturday=5, Sunday=6
 WEEKDAY_NAME_MAP = {
@@ -114,14 +126,69 @@ def send_telegram(text: str) -> None:
     })
 
 
-def extract_slug(raw: str) -> str | None:
+def clean_restaurant_name(raw_name: str) -> str:
+    cleaned = re.sub(r"\(\s*\)", "", raw_name)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned.strip(" \t\r\n-–—:,")
+
+
+def parse_restaurant_item(raw: str) -> tuple[str, str]:
     s = raw.strip()
-    m = re.search(r"ontopo\.com/[^/\s]+/[^/\s]+/page/([A-Za-z0-9_-]+)", s)
-    if m:
-        return m.group(1)
-    if re.fullmatch(r"[A-Za-z0-9_-]{4,20}", s):
-        return s
-    return None
+    if not s:
+        raise ValueError("שדה המסעדה ריק.")
+
+    # 1. Ontopo URL anywhere in the item (e.g. "אסה https://ontopo.com/he/il/page/99180045")
+    m_url = URL_SLUG_RE.search(s)
+    if m_url:
+        slug = m_url.group(1)
+        name = clean_restaurant_name(s[:m_url.start()] + " " + s[m_url.end():])
+        return slug, name
+
+    # 2. Prefer numeric slug of 5+ digits (avoids confusing "Bar 51" or "Asa" with the slug)
+    num_matches = list(LONG_NUMERIC_SLUG_RE.finditer(s))
+    if num_matches:
+        m = num_matches[-1]
+        slug = m.group(1)
+        name = clean_restaurant_name(s[:m.start()] + " " + s[m.end():])
+        return slug, name
+
+    # 3. Fallback: alphanumeric token containing at least one digit (length 4-20)
+    alnum_matches = [m for m in ALNUM_SLUG_RE.finditer(s) if any(ch.isdigit() for ch in m.group(1))]
+    if alnum_matches:
+        m = alnum_matches[-1]
+        slug = m.group(1)
+        name = clean_restaurant_name(s[:m.start()] + " " + s[m.end():])
+        return slug, name
+
+    # 4. Single ASCII slug token with no spaces (e.g. custom slug)
+    if len(s.split()) == 1 and re.fullmatch(r"[A-Za-z0-9_-]{4,20}", s):
+        return s, ""
+
+    raise ValueError(
+        f"לא נמצא קוד או קישור של Ontopo עבור '{s}'. "
+        "דוגמה: 'אסה 99180045' או 'אסה https://ontopo.com/he/il/page/99180045'."
+    )
+
+
+def parse_size(raw: str) -> int:
+    s = raw.strip()
+    s_clean = s.lower().replace("׳", "").replace("'", "")
+    if s_clean in ("זוג", "לזוג"):
+        return 2
+    if s_clean in ("אדם", "אדם אחד", "איש", "איש אחד", "סועד", "סועד אחד", "יחיד"):
+        return 1
+
+    m = SIZE_NUMBER_RE.fullmatch(s)
+    if not m:
+        raise ValueError(f"כמות אנשים לא תקינה: '{raw}'. דוגמה: '2 אנשים' או '4'.")
+    size = int(m.group(1))
+    if size < 1:
+        raise ValueError("כמות האנשים חייבת להיות 1 ומעלה.")
+    return size
+
+
+def format_size_he(size: int) -> str:
+    return "אדם אחד" if size == 1 else f"{size} אנשים"
 
 
 def parse_single_date(raw: str, today: datetime.date) -> datetime.date:
@@ -448,6 +515,10 @@ def format_weekdays(weekdays: list[int] | None) -> str:
 
 
 def format_watch_line(w: dict) -> str:
+    venue_name = (w.get("name") or "").strip()
+    venue_txt = f"{venue_name} ({w['slug']})" if venue_name else w["slug"]
+    size_txt = format_size_he(w["size"])
+
     wd_txt = format_weekdays(w.get("weekdays"))
     if w.get("rolling_days"):
         dates_txt = f"{w['rolling_days']} הימים הקרובים"
@@ -467,23 +538,23 @@ def format_watch_line(w: dict) -> str:
         for t in w["times"]
     )
     area_txt = f" | אזור: {w['area']}" if w.get("area") else ""
-    return f"#{w['id']} | slug: {w['slug']} | {dates_txt} | {times_txt} | {w['size']} סועדים{area_txt}"
+    return f"#{w['id']} | {venue_txt} | {size_txt} | {dates_txt} | {times_txt}{area_txt}"
 
 
 HELP_TEXT = (
     "🍽️ פקודות לניהול התראות Ontopo:\n\n"
-    "➕ הוספה (קישור או slug, רשימות עם פסיק, טווחים עם מקף, ימי שבוע וחלונות מתגלגלים):\n"
-    "/add <קישור או slug> | <תאריכים> | <שעות> | <סועדים> [| אזור]\n\n"
+    "➕ פורמט הוספה:\n"
+    "/add <שם וקוד/קישור> | <כמות אנשים> | <תאריכים / ימים> | <שעות> [| אזור]\n\n"
     "דוגמאות:\n"
-    "/add 99180045 | חודשיים ד,ה | 18:00-21:00 | 2\n"
-    "/add 99180045 | 2m wed,thu | 18:00-21:00 | 2\n"
-    "/add 99180045 | 25/12-25/02 רביעי,חמישי | 19:00-22:00 | 2 | בר\n"
-    "/add 99180045 | 04/01 | any | 2\n"
-    "/add 99180045 | חודש ה-ש | 19:00-22:00 | 4\n\n"
+    "/add אסה 99180045 | 2 אנשים | חודשיים ד,ה | 18:00-21:00\n"
+    "/add אסה 99180045 | 2 אנשים | חודשיים ד,ה | 18:00-21:00 | בר\n"
+    "/add אסה https://ontopo.com/he/il/page/99180045 | 4 אנשים | 04/01 | any\n"
+    "/add אסה 99180045, צפון אברקסס 12345678 | זוג | 25/12-25/02 ד,ה | 19:00-22:00\n\n"
     "💡 קיצורים:\n"
     "• any בתאריך = 14 הימים הקרובים (או 60 יום עם ימי שבוע)\n"
     "• any בשעה = 12:00-23:00\n"
     "• מקסימום טווח: 90 ימים | תקרה לריצה: 80 בדיקות\n\n"
+    "✏️ /rename <מספר> <שם> — הוספה/עדכון שם למסעדה בהתראה קיימת\n"
     "📋 /list — הצגת ההתראות הפעילות\n"
     "🗑️ /del <מספר> — מחיקת התראה (למשל /del 1)\n"
     "🧹 /clear — מחיקת כל ההתראות\n"
@@ -545,41 +616,57 @@ def process_telegram_commands(data: dict, today: datetime.date) -> None:
             else:
                 send_telegram(f"לא נמצאה התראה עם המספר #{target_id}.")
 
+        elif cmd == "/rename":
+            rename_parts = arg.split(maxsplit=1)
+            if len(rename_parts) < 2 or not rename_parts[0].isdigit():
+                send_telegram("לעדכון שם שלחי: /rename <מספר התראה> <שם המסעדה> (למשל /rename 1 אסה)")
+                continue
+            target_id = int(rename_parts[0])
+            new_name = clean_restaurant_name(rename_parts[1])
+            target = next((w for w in data["watches"] if w["id"] == target_id), None)
+            if not target:
+                send_telegram(f"לא נמצאה התראה עם המספר #{target_id}.")
+                continue
+            target["name"] = new_name
+            send_telegram(f"✏️ שם המסעדה עודכן:\n{format_watch_line(target)}")
+
         elif cmd == "/add":
             fields = [f.strip() for f in arg.split("|")]
             if len(fields) < 4:
                 send_telegram(
-                    "פורמט לא תקין. דוגמאות:\n"
-                    "/add 99180045 | חודשיים ד,ה | 18:00-21:00 | 2\n"
-                    "/add 99180045 | 04/01-07/01 | 18:00-21:00 | 2"
+                    "פורמט לא תקין. הסדר הוא:\n"
+                    "/add <שם וקוד/קישור> | <כמות אנשים> | <תאריכים / ימים> | <שעות> [| אזור]\n\n"
+                    "דוגמה:\n"
+                    "/add אסה 99180045 | 2 אנשים | חודשיים ד,ה | 18:00-21:00"
                 )
                 continue
             try:
-                raw_slugs, raw_dates, raw_times, raw_size = fields[:4]
+                raw_restaurants, raw_size, raw_dates, raw_times = fields[:4]
                 area_filter = fields[4].strip() if len(fields) >= 5 else ""
 
-                slugs = []
-                for item in raw_slugs.split(","):
-                    slug = extract_slug(item)
-                    if not slug:
-                        raise ValueError(
-                            f"כרגע יש להזין קישור Ontopo או slug מספרי (לא '{item.strip()}')."
-                        )
-                    if slug not in slugs:
-                        slugs.append(slug)
+                restaurants: list[tuple[str, str]] = []
+                seen_slugs: set[str] = set()
+                for item in raw_restaurants.split(","):
+                    if not item.strip():
+                        continue
+                    slug, name = parse_restaurant_item(item)
+                    if slug not in seen_slugs:
+                        seen_slugs.add(slug)
+                        restaurants.append((slug, name))
+                if not restaurants:
+                    raise ValueError("לא הוזנו מסעדות.")
 
+                size = parse_size(raw_size)
                 date_spec = parse_date_spec(raw_dates, today)
                 times = parse_times(raw_times)
-                size = int(raw_size)
-                if size < 1:
-                    raise ValueError("מספר סועדים חייב להיות 1 ומעלה.")
 
                 next_id = max((w["id"] for w in data["watches"]), default=0) + 1
                 added_lines = []
                 probe_estimate = 0
-                for slug in slugs:
+                for slug, name in restaurants:
                     watch = {
                         "id": next_id,
+                        "name": name,
                         "slug": slug,
                         "dates": date_spec["dates"],
                         "rolling_days": date_spec["rolling_days"],
@@ -632,6 +719,8 @@ def check_watches(data: dict, today: datetime.date) -> None:
     for w in active_watches:
         wid = str(w["id"])
         slug = w["slug"]
+        venue_name = (w.get("name") or "").strip()
+        venue_label = venue_name if venue_name else f"Ontopo ({slug})"
         size = w["size"]
         time_specs = w["times"]
         area_filter = (w.get("area") or "").strip().lower()
@@ -722,7 +811,7 @@ def check_watches(data: dict, today: datetime.date) -> None:
                 lines.append(f"• {d_label}: {slots}")
             link = f"https://ontopo.com/he/il/page/{slug}"
             new_alerts.append(
-                f"🍽️ התפנו מקומות ב-Ontopo (התראה #{wid}, {size} סועדים):\n"
+                f"🍽️ התפנו מקומות ב-{venue_label} — התראה #{wid} ({format_size_he(size)}):\n"
                 + "\n".join(lines)
                 + f"\nלהזמנה: {link}"
             )
