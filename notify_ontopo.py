@@ -18,6 +18,8 @@ BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = str(os.environ["TELEGRAM_CHAT_ID"])
 # Optional: set via GitHub Secret/Env if an anonymous token endpoint is needed later
 ONTOPO_TOKEN_URL = os.environ.get("ONTOPO_TOKEN_URL", "")
+# Verified with "he"; you can test "en" if you want Ontopo to return English area labels
+ONTOPO_LOCALE = "he"
 
 API_URL = "https://ontopo.com/api/availability_search"
 DATA_FILE = pathlib.Path("ontopo_data.json")
@@ -38,46 +40,38 @@ DATE_TOKEN_RE = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?)"
 DATE_RANGE_RE = re.compile(rf"(?<![\d./-])({DATE_TOKEN_RE})\s*[-–]\s*({DATE_TOKEN_RE})(?![\d./-])")
 SINGLE_DATE_RE = re.compile(rf"(?<![\d./-])({DATE_TOKEN_RE})(?![\d./-])")
 DURATION_RE = re.compile(
-    r"(?:^|[\s,])(\d+)\s*(d|day|days|w|week|weeks|m|mo|month|months|יום|ימים|שבוע|שבועות|חודש|חודשים)(?=[\s,]|$)",
+    r"(?:^|[\s,])(\d+)\s*(d|day|days|w|week|weeks|m|mo|month|months)(?=[\s,/]|$)",
     re.IGNORECASE,
 )
 TIME_TOKEN_RE = r"\d{1,2}:?\d{2}"
 
 SIZE_NUMBER_RE = re.compile(
-    r"^(?:עבור\s+|ל-?\s*)?(\d+)\s*(?:אנשים|איש|סועדים|סועדות|מקומות|people|persons|guests|diners|pax)?$",
+    r"^(?:for\s+)?(\d+)\s*(?:person|people|persons|guest|guests|diner|diners|seat|seats|pax)?$",
     re.IGNORECASE,
 )
 
 # Python weekday(): Monday=0 ... Saturday=5, Sunday=6
 WEEKDAY_NAME_MAP = {
-    "א": 6, "ראשון": 6, "sun": 6, "sunday": 6,
-    "ב": 0, "שני": 0, "mon": 0, "monday": 0,
-    "ג": 1, "שלישי": 1, "tue": 1, "tues": 1, "tuesday": 1,
-    "ד": 2, "רביעי": 2, "wed": 2, "wednesday": 2,
-    "ה": 3, "חמישי": 3, "thu": 3, "thur": 3, "thurs": 3, "thursday": 3,
-    "ו": 4, "שישי": 4, "fri": 4, "friday": 4,
-    "ש": 5, "שבת": 5, "sat": 5, "saturday": 5,
+    "sun": 6, "sunday": 6,
+    "mon": 0, "monday": 0,
+    "tue": 1, "tues": 1, "tuesday": 1,
+    "wed": 2, "wednesday": 2,
+    "thu": 3, "thur": 3, "thurs": 3, "thursday": 3,
+    "fri": 4, "friday": 4,
+    "sat": 5, "saturday": 5,
 }
-FULL_HE_WEEKDAYS = {"ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"}
-HE_WEEKDAY_ORDER = [6, 0, 1, 2, 3, 4, 5]
-WEEKDAY_HE_LABELS = {6: "א'", 0: "ב'", 1: "ג'", 2: "ד'", 3: "ה'", 4: "ו'", 5: "ש'"}
+WEEKDAY_ORDER = [6, 0, 1, 2, 3, 4, 5]
+WEEKDAY_LABELS = {6: "Sun", 0: "Mon", 1: "Tue", 2: "Wed", 3: "Thu", 4: "Fri", 5: "Sat"}
 
 RELATIVE_PHRASES = {
-    "חודש": 30,
-    "בחודש": 30,
-    "חודשיים": 60,
-    "בחודשיים": 60,
-    "שבוע": 7,
-    "בשבוע": 7,
-    "שבועיים": 14,
-    "בשבועיים": 14,
-    "יומיים": 2,
+    "month": 30,
+    "week": 7,
 }
 
 FILLER_WORDS = {
-    "next", "for", "on", "or", "and", "every", "in", "the", "of", "date", "dates",
-    "כל", "תאריך", "תאריכים", "הקרוב", "הקרובים", "קרוב", "קרובים",
-    "הבא", "הבאים", "יום", "ימי", "ימים", "או",
+    "ahead", "next", "for", "on", "or", "and", "every", "in", "the", "of",
+    "from", "now", "today", "starting", "rolling", "within", "forward",
+    "date", "dates", "day", "days",
 }
 
 
@@ -135,16 +129,16 @@ def clean_restaurant_name(raw_name: str) -> str:
 def parse_restaurant_item(raw: str) -> tuple[str, str]:
     s = raw.strip()
     if not s:
-        raise ValueError("שדה המסעדה ריק.")
+        raise ValueError("Restaurant field is empty.")
 
-    # 1. Ontopo URL anywhere in the item (e.g. "אסה https://ontopo.com/he/il/page/99180045")
+    # 1. Ontopo URL anywhere in the item (e.g. "Asa https://ontopo.com/he/il/page/99180045")
     m_url = URL_SLUG_RE.search(s)
     if m_url:
         slug = m_url.group(1)
         name = clean_restaurant_name(s[:m_url.start()] + " " + s[m_url.end():])
         return slug, name
 
-    # 2. Prefer numeric slug of 5+ digits (avoids confusing "Bar 51" or "Asa" with the slug)
+    # 2. Prefer numeric slug of 5+ digits (avoids confusing "Bar 51" with the slug)
     num_matches = list(LONG_NUMERIC_SLUG_RE.finditer(s))
     if num_matches:
         m = num_matches[-1]
@@ -160,35 +154,34 @@ def parse_restaurant_item(raw: str) -> tuple[str, str]:
         name = clean_restaurant_name(s[:m.start()] + " " + s[m.end():])
         return slug, name
 
-    # 4. Single ASCII slug token with no spaces (e.g. custom slug)
+    # 4. Single ASCII slug token with no spaces
     if len(s.split()) == 1 and re.fullmatch(r"[A-Za-z0-9_-]{4,20}", s):
         return s, ""
 
     raise ValueError(
-        f"לא נמצא קוד או קישור של Ontopo עבור '{s}'. "
-        "דוגמה: 'אסה 99180045' או 'אסה https://ontopo.com/he/il/page/99180045'."
+        f"No Ontopo slug or URL found in '{s}'. "
+        "Example: 'Asa 99180045' or 'Asa https://ontopo.com/he/il/page/99180045'."
     )
 
 
 def parse_size(raw: str) -> int:
-    s = raw.strip()
-    s_clean = s.lower().replace("׳", "").replace("'", "")
-    if s_clean in ("זוג", "לזוג"):
+    s_clean = raw.strip().lower().replace("'", "")
+    if s_clean in ("couple", "a couple", "pair"):
         return 2
-    if s_clean in ("אדם", "אדם אחד", "איש", "איש אחד", "סועד", "סועד אחד", "יחיד"):
+    if s_clean in ("solo", "single", "one", "one person"):
         return 1
 
-    m = SIZE_NUMBER_RE.fullmatch(s)
+    m = SIZE_NUMBER_RE.fullmatch(s_clean)
     if not m:
-        raise ValueError(f"כמות אנשים לא תקינה: '{raw}'. דוגמה: '2 אנשים' או '4'.")
+        raise ValueError(f"Invalid party size: '{raw}'. Examples: '2 person', '2 people', '4'.")
     size = int(m.group(1))
     if size < 1:
-        raise ValueError("כמות האנשים חייבת להיות 1 ומעלה.")
+        raise ValueError("Party size must be 1 or more.")
     return size
 
 
-def format_size_he(size: int) -> str:
-    return "אדם אחד" if size == 1 else f"{size} אנשים"
+def format_size(size: int) -> str:
+    return "1 person" if size == 1 else f"{size} people"
 
 
 def parse_single_date(raw: str, today: datetime.date) -> datetime.date:
@@ -197,7 +190,7 @@ def parse_single_date(raw: str, today: datetime.date) -> datetime.date:
         return datetime.date.fromisoformat(s)
     m = re.fullmatch(r"(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?", s)
     if not m:
-        raise ValueError(f"פורמט תאריך לא מוכר: {s}")
+        raise ValueError(f"Unrecognized date format: {s} (use DD/MM, DD/MM/YYYY, or YYYY-MM-DD).")
     day, month = int(m.group(1)), int(m.group(2))
     year_str = m.group(3)
     if year_str:
@@ -216,12 +209,8 @@ def parse_single_date(raw: str, today: datetime.date) -> datetime.date:
 
 
 def parse_single_weekday(tok: str) -> int | None:
-    t = tok.strip().lower().replace("'", "").replace("׳", "").replace('"', "").replace("״", "")
-    if t in WEEKDAY_NAME_MAP:
-        return WEEKDAY_NAME_MAP[t]
-    if len(t) > 2 and t[0] in ("ו", "ב") and t[1:] in FULL_HE_WEEKDAYS:
-        return WEEKDAY_NAME_MAP[t[1:]]
-    return None
+    t = tok.strip().lower().replace("'", "").replace('"', "")
+    return WEEKDAY_NAME_MAP.get(t)
 
 
 def parse_date_spec(raw: str, today: datetime.date) -> dict:
@@ -234,9 +223,9 @@ def parse_date_spec(raw: str, today: datetime.date) -> dict:
         start = parse_single_date(match.group(1), today)
         end = parse_single_date(match.group(2), today)
         if end < start:
-            raise ValueError(f"טווח תאריכים הפוך: {match.group(0)}")
+            raise ValueError(f"Reversed date range: {match.group(0)}")
         if (end - start).days > MAX_RANGE_DAYS:
-            raise ValueError(f"טווח גדול מדי (מקסימום {MAX_RANGE_DAYS} ימים): {match.group(0)}")
+            raise ValueError(f"Date range is too large (max {MAX_RANGE_DAYS} days): {match.group(0)}")
         cur = start
         while cur <= end:
             explicit_dates.add(cur)
@@ -250,47 +239,47 @@ def parse_date_spec(raw: str, today: datetime.date) -> dict:
     remainder = DATE_RANGE_RE.sub(handle_range, raw)
     remainder = SINGLE_DATE_RE.sub(handle_single, remainder)
 
-    # Extract numeric durations such as "2m", "60d", "60 יום", "2 חודשים"
+    # Extract numeric durations such as "2 months", "2m", "60d", "3 weeks"
     def handle_duration(match: re.Match) -> str:
         nonlocal rolling_days
         n = int(match.group(1))
         unit = match.group(2).lower()
         if n < 1:
-            raise ValueError(f"משך זמן לא תקין: {match.group(0).strip()}")
-        if unit in ("d", "day", "days", "יום", "ימים"):
+            raise ValueError(f"Invalid duration: {match.group(0).strip()}")
+        if unit in ("d", "day", "days"):
             days = n
-        elif unit in ("w", "week", "weeks", "שבוע", "שבועות"):
+        elif unit in ("w", "week", "weeks"):
             days = n * 7
         else:
             days = n * 30
         if rolling_days is not None:
-            raise ValueError("הוזנו שני טווחי זמן שונים באותה פקודה.")
+            raise ValueError("Two different rolling durations were provided in the same command.")
         rolling_days = days
         return " "
 
     remainder = DURATION_RE.sub(handle_duration, remainder)
 
-    # Parse remaining tokens: relative words, weekday filters, weekday ranges, "any"
-    for raw_tok in remainder.replace(",", " ").split():
-        tok = raw_tok.strip().lower().replace("'", "").replace("׳", "").replace('"', "").replace("״", "")
+    # Replace "/" after date tokens are already stripped, so "wed/thu" parses cleanly
+    for raw_tok in remainder.replace(",", " ").replace("/", " ").split():
+        tok = raw_tok.strip().lower().replace("'", "").replace('"', "")
         if not tok:
             continue
-        if tok in ("any", "הכל"):
+        if tok in ("any", "anydate"):
             has_any = True
         elif tok in RELATIVE_PHRASES:
             if rolling_days is not None:
-                raise ValueError("הוזנו שני טווחי זמן שונים באותה פקודה.")
+                raise ValueError("Two different rolling durations were provided in the same command.")
             rolling_days = RELATIVE_PHRASES[tok]
         elif tok in FILLER_WORDS:
             continue
         elif "-" in tok or "–" in tok:
             parts = re.split(r"[-–]", tok)
             if len(parts) != 2:
-                raise ValueError(f"טווח ימים לא תקין: {raw_tok}")
+                raise ValueError(f"Invalid weekday range: {raw_tok}")
             w_start = parse_single_weekday(parts[0])
             w_end = parse_single_weekday(parts[1])
             if w_start is None or w_end is None:
-                raise ValueError(f"טווח לא מוכר בשדה התאריכים: {raw_tok}")
+                raise ValueError(f"Unrecognized range in date field: {raw_tok}")
             cur = w_start
             while True:
                 weekdays.add(cur)
@@ -300,19 +289,19 @@ def parse_date_spec(raw: str, today: datetime.date) -> dict:
         else:
             w = parse_single_weekday(tok)
             if w is None:
-                raise ValueError(f"ביטוי לא מוכר בשדה התאריכים: {raw_tok}")
+                raise ValueError(f"Unrecognized term in date field: '{raw_tok}'")
             weekdays.add(w)
 
     if explicit_dates and (rolling_days is not None or has_any):
-        raise ValueError("אי-אפשר לשלב תאריכים ספציפיים עם טווח מתגלגל (כמו חודשיים או any) באותה פקודה.")
+        raise ValueError("Cannot mix explicit dates with a rolling window (like '2 months ahead' or 'any') in one command.")
 
-    ordered_weekdays = [w for w in HE_WEEKDAY_ORDER if w in weekdays] if weekdays else None
+    ordered_weekdays = [w for w in WEEKDAY_ORDER if w in weekdays] if weekdays else None
 
     if explicit_dates:
         if ordered_weekdays is not None:
             filtered = sorted(d for d in explicit_dates if d.weekday() in weekdays)
             if not filtered:
-                raise ValueError("אין בטווח התאריכים שבחרת אף יום שמתאים לימי השבוע שביקשת.")
+                raise ValueError("None of the dates in your range fall on the selected weekdays.")
             return {
                 "dates": [d.isoformat() for d in filtered],
                 "rolling_days": None,
@@ -326,7 +315,7 @@ def parse_date_spec(raw: str, today: datetime.date) -> dict:
 
     if rolling_days is not None:
         if rolling_days > MAX_RANGE_DAYS:
-            raise ValueError(f"טווח גדול מדי (מקסימום {MAX_RANGE_DAYS} ימים).")
+            raise ValueError(f"Rolling window is too large (max {MAX_RANGE_DAYS} days).")
         return {
             "dates": [],
             "rolling_days": rolling_days,
@@ -347,7 +336,7 @@ def parse_date_spec(raw: str, today: datetime.date) -> dict:
             "weekdays": None,
         }
 
-    raise ValueError("לא הוזנו תאריכים.")
+    raise ValueError("No dates provided.")
 
 
 def resolve_watch_dates(w: dict, today: datetime.date) -> list[str]:
@@ -371,11 +360,11 @@ def resolve_watch_dates(w: dict, today: datetime.date) -> list[str]:
 def parse_single_time(raw: str) -> int:
     s = raw.strip().replace(":", "")
     if not re.fullmatch(r"\d{3,4}", s):
-        raise ValueError(f"פורמט שעה לא מוכר: {raw}")
+        raise ValueError(f"Unrecognized time format: {raw} (use HH:MM, e.g. 18:30).")
     s = s.zfill(4)
     hh, mm = int(s[:2]), int(s[2:])
     if not (0 <= hh <= 23 and 0 <= mm <= 59):
-        raise ValueError(f"שעה לא תקינה: {raw}")
+        raise ValueError(f"Invalid time: {raw}")
     return hh * 60 + mm
 
 
@@ -384,7 +373,7 @@ def fmt_minutes(mins: int) -> str:
 
 
 def parse_times(raw: str) -> list[dict]:
-    if raw.strip().lower() in ("any", "הכל", "כל שעה"):
+    if raw.strip().lower() in ("any", "any time", "anytime", "all day"):
         return [{"start": 12 * 60, "end": 23 * 60}]
     specs = []
     for part in [p.strip() for p in raw.split(",") if p.strip()]:
@@ -393,13 +382,13 @@ def parse_times(raw: str) -> list[dict]:
             start = parse_single_time(m_range.group(1))
             end = parse_single_time(m_range.group(2))
             if end < start:
-                raise ValueError(f"טווח שעות הפוך: {part}")
+                raise ValueError(f"Reversed time range: {part}")
             specs.append({"start": start, "end": end})
         else:
             t = parse_single_time(part)
             specs.append({"start": t, "end": t})
     if not specs:
-        raise ValueError("לא הוזנו שעות.")
+        raise ValueError("No times provided.")
     return specs
 
 
@@ -459,7 +448,7 @@ def fetch_anonymous_token() -> str | None:
 def search_ontopo(slug: str, date_iso: str, time_hhmm: str, size: int, token: str | None) -> dict | None:
     body = {
         "slug": slug,
-        "locale": "he",
+        "locale": ONTOPO_LOCALE,
         "criteria": {
             "date": date_iso.replace("-", ""),
             "time": time_hhmm,
@@ -480,10 +469,10 @@ def search_ontopo(slug: str, date_iso: str, time_hhmm: str, size: int, token: st
     }
     headers = {
         "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Accept-Language": "en-US,en;q=0.9,he;q=0.8",
         "Content-Type": "application/json",
         "Origin": "https://ontopo.com",
-        "Referer": f"https://ontopo.com/he/il/page/{slug}",
+        "Referer": f"https://ontopo.com/{ONTOPO_LOCALE}/il/page/{slug}",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     }
     if token:
@@ -510,18 +499,18 @@ def search_ontopo(slug: str, date_iso: str, time_hhmm: str, size: int, token: st
 def format_weekdays(weekdays: list[int] | None) -> str:
     if not weekdays:
         return ""
-    ordered = [w for w in HE_WEEKDAY_ORDER if w in weekdays]
-    return "ימי " + ", ".join(WEEKDAY_HE_LABELS[w] for w in ordered)
+    ordered = [w for w in WEEKDAY_ORDER if w in weekdays]
+    return ", ".join(WEEKDAY_LABELS[w] for w in ordered)
 
 
 def format_watch_line(w: dict) -> str:
     venue_name = (w.get("name") or "").strip()
     venue_txt = f"{venue_name} ({w['slug']})" if venue_name else w["slug"]
-    size_txt = format_size_he(w["size"])
+    size_txt = format_size(w["size"])
 
     wd_txt = format_weekdays(w.get("weekdays"))
     if w.get("rolling_days"):
-        dates_txt = f"{w['rolling_days']} הימים הקרובים"
+        dates_txt = f"next {w['rolling_days']} days"
         if wd_txt:
             dates_txt += f" ({wd_txt})"
     else:
@@ -537,29 +526,31 @@ def format_watch_line(w: dict) -> str:
         fmt_minutes(t["start"]) if t["start"] == t["end"] else f"{fmt_minutes(t['start'])}-{fmt_minutes(t['end'])}"
         for t in w["times"]
     )
-    area_txt = f" | אזור: {w['area']}" if w.get("area") else ""
+    area_txt = f" | area: {w['area']}" if w.get("area") else ""
     return f"#{w['id']} | {venue_txt} | {size_txt} | {dates_txt} | {times_txt}{area_txt}"
 
 
 HELP_TEXT = (
-    "🍽️ פקודות לניהול התראות Ontopo:\n\n"
-    "➕ פורמט הוספה:\n"
-    "/add <שם וקוד/קישור> | <כמות אנשים> | <תאריכים / ימים> | <שעות> [| אזור]\n\n"
-    "דוגמאות:\n"
-    "/add אסה 99180045 | 2 אנשים | חודשיים ד,ה | 18:00-21:00\n"
-    "/add אסה 99180045 | 2 אנשים | חודשיים ד,ה | 18:00-21:00 | בר\n"
-    "/add אסה https://ontopo.com/he/il/page/99180045 | 4 אנשים | 04/01 | any\n"
-    "/add אסה 99180045, צפון אברקסס 12345678 | זוג | 25/12-25/02 ד,ה | 19:00-22:00\n\n"
-    "💡 קיצורים:\n"
-    "• any בתאריך = 14 הימים הקרובים (או 60 יום עם ימי שבוע)\n"
-    "• any בשעה = 12:00-23:00\n"
-    "• מקסימום טווח: 90 ימים | תקרה לריצה: 80 בדיקות\n\n"
-    "✏️ /rename <מספר> <שם> — הוספה/עדכון שם למסעדה בהתראה קיימת\n"
-    "📋 /list — הצגת ההתראות הפעילות\n"
-    "🗑️ /del <מספר> — מחיקת התראה (למשל /del 1)\n"
-    "🧹 /clear — מחיקת כל ההתראות\n"
-    "ℹ️ /help — הצגת ההוראות האלה\n\n"
-    "שימי לב: הפקודות מעובדות בריצה הבאה של GitHub Actions."
+    "🍽️ Ontopo Alert Commands:\n\n"
+    "➕ Add watch:\n"
+    "/add <Name Slug/URL> | <Party Size> | <Dates / Weekdays> | <Times> [| Area]\n\n"
+    "Examples:\n"
+    "/add Asa 99180045 | 2 person | 2 months ahead, wed/thu | 18:00-21:00\n"
+    "/add Asa 99180045 | 2 people | 2 months ahead, wed/thu | 18:00-21:00 | bar\n"
+    "/add Asa https://ontopo.com/he/il/page/99180045 | 4 people | 04/01 | any time\n"
+    "/add Asa 99180045, Bar 51 12345678 | 2 person | 25/12-25/02 wed/thu | 19:00-22:00\n\n"
+    "💡 Tips & limits:\n"
+    "• Relative windows (e.g. '2 months ahead') roll forward every day until deleted\n"
+    "• Fixed ranges (e.g. '25/12-25/02') stop after the end date\n"
+    "• 'any' in dates = next 14 days (or 60 days when combined with weekdays)\n"
+    "• 'any time' = 12:00-23:00\n"
+    "• Max window: 90 days | Cap: 80 API checks per run (shared across watches)\n\n"
+    "✏️ /rename <id> <name> — Set or update a watch's restaurant name\n"
+    "📋 /list — Show active watches\n"
+    "🗑️ /del <id> — Delete a watch (e.g. /del 1)\n"
+    "🧹 /clear — Delete all watches\n"
+    "ℹ️ /help — Show this help\n\n"
+    "Note: Commands are processed on the next GitHub Actions run."
 )
 
 
@@ -593,51 +584,51 @@ def process_telegram_commands(data: dict, today: datetime.date) -> None:
         elif cmd == "/list":
             watches = data["watches"]
             if not watches:
-                send_telegram("אין כרגע התראות Ontopo פעילות.")
+                send_telegram("No active Ontopo watches.")
             else:
                 lines = [format_watch_line(w) for w in watches]
-                send_telegram("📋 התראות Ontopo פעילות:\n\n" + "\n".join(lines))
+                send_telegram("📋 Active Ontopo watches:\n\n" + "\n".join(lines))
 
         elif cmd == "/clear":
             data["watches"] = []
             data["last_seen"] = {}
-            send_telegram("🧹 כל התראות Ontopo נמחקו.")
+            send_telegram("🧹 All Ontopo watches cleared.")
 
         elif cmd == "/del":
             if not arg.isdigit():
-                send_telegram("למחיקה שלחי: /del <מספר ההתראה> (למשל /del 1)")
+                send_telegram("Usage: /del <watch id> (e.g. /del 1)")
                 continue
             target_id = int(arg)
             before = len(data["watches"])
             data["watches"] = [w for w in data["watches"] if w["id"] != target_id]
             data["last_seen"].pop(str(target_id), None)
             if len(data["watches"]) < before:
-                send_telegram(f"🗑️ התראה #{target_id} נמחקה.")
+                send_telegram(f"🗑️ Watch #{target_id} deleted.")
             else:
-                send_telegram(f"לא נמצאה התראה עם המספר #{target_id}.")
+                send_telegram(f"No watch found with id #{target_id}.")
 
         elif cmd == "/rename":
             rename_parts = arg.split(maxsplit=1)
             if len(rename_parts) < 2 or not rename_parts[0].isdigit():
-                send_telegram("לעדכון שם שלחי: /rename <מספר התראה> <שם המסעדה> (למשל /rename 1 אסה)")
+                send_telegram("Usage: /rename <watch id> <new name> (e.g. /rename 1 Asa)")
                 continue
             target_id = int(rename_parts[0])
             new_name = clean_restaurant_name(rename_parts[1])
             target = next((w for w in data["watches"] if w["id"] == target_id), None)
             if not target:
-                send_telegram(f"לא נמצאה התראה עם המספר #{target_id}.")
+                send_telegram(f"No watch found with id #{target_id}.")
                 continue
             target["name"] = new_name
-            send_telegram(f"✏️ שם המסעדה עודכן:\n{format_watch_line(target)}")
+            send_telegram(f"✏️ Restaurant name updated:\n{format_watch_line(target)}")
 
         elif cmd == "/add":
             fields = [f.strip() for f in arg.split("|")]
             if len(fields) < 4:
                 send_telegram(
-                    "פורמט לא תקין. הסדר הוא:\n"
-                    "/add <שם וקוד/קישור> | <כמות אנשים> | <תאריכים / ימים> | <שעות> [| אזור]\n\n"
-                    "דוגמה:\n"
-                    "/add אסה 99180045 | 2 אנשים | חודשיים ד,ה | 18:00-21:00"
+                    "Invalid format. Expected:\n"
+                    "/add <Name Slug/URL> | <Party Size> | <Dates / Weekdays> | <Times> [| Area]\n\n"
+                    "Example:\n"
+                    "/add Asa 99180045 | 2 person | 2 months ahead, wed/thu | 18:00-21:00"
                 )
                 continue
             try:
@@ -654,7 +645,7 @@ def process_telegram_commands(data: dict, today: datetime.date) -> None:
                         seen_slugs.add(slug)
                         restaurants.append((slug, name))
                 if not restaurants:
-                    raise ValueError("לא הוזנו מסעדות.")
+                    raise ValueError("No restaurants provided.")
 
                 size = parse_size(raw_size)
                 date_spec = parse_date_spec(raw_dates, today)
@@ -680,16 +671,16 @@ def process_telegram_commands(data: dict, today: datetime.date) -> None:
                     probe_estimate += len(resolve_watch_dates(watch, today)) * len(build_probe_times(times))
                     next_id += 1
 
-                confirm = "✅ ההתראות נוספו וייבדקו כעת:\n\n" + "\n".join(added_lines)
+                confirm = "✅ Watch added (checking now):\n\n" + "\n".join(added_lines)
                 if probe_estimate > MAX_PROBES_PER_RUN:
                     confirm += (
-                        f"\n\n⚠️ שים לב: ההתראה מצריכה כ-{probe_estimate} בדיקות API, "
-                        f"מעל התקרה של {MAX_PROBES_PER_RUN} לריצה — חלק מהתאריכים יידלגו. "
-                        "מומלץ לצמצם טווח תאריכים או שעות."
+                        f"\n\n⚠️ Note: This watch needs ~{probe_estimate} API checks, "
+                        f"above the cap of {MAX_PROBES_PER_RUN} per run — some dates will be skipped. "
+                        "Consider narrowing the date range or time window."
                     )
                 send_telegram(confirm)
             except ValueError as e:
-                send_telegram(f"⚠️ שגיאה בהוספת התראה: {e}")
+                send_telegram(f"⚠️ Error adding watch: {e}")
 
 
 def check_watches(data: dict, today: datetime.date) -> None:
@@ -778,7 +769,7 @@ def check_watches(data: dict, today: datetime.date) -> None:
                             continue
 
                         slot_label = f"{t_hhmm[:2]}:{t_hhmm[2:]}"
-                        area_label = area_name or area_text or area_id or "כללי"
+                        area_label = area_name or area_text or area_id or "General"
                         key = f"{d_iso}|{t_hhmm}|{area_label}"
                         current_keys.add(key)
                         if key not in previous_keys:
@@ -806,14 +797,15 @@ def check_watches(data: dict, today: datetime.date) -> None:
         if new_hits_for_watch:
             lines = []
             for d_iso in sorted(new_hits_for_watch.keys()):
-                d_label = datetime.date.fromisoformat(d_iso).strftime("%d/%m/%Y")
+                dt = datetime.date.fromisoformat(d_iso)
+                d_label = f"{WEEKDAY_LABELS[dt.weekday()]} {dt.strftime('%d/%m/%Y')}"
                 slots = ", ".join(sorted(set(new_hits_for_watch[d_iso])))
                 lines.append(f"• {d_label}: {slots}")
             link = f"https://ontopo.com/he/il/page/{slug}"
             new_alerts.append(
-                f"🍽️ התפנו מקומות ב-{venue_label} — התראה #{wid} ({format_size_he(size)}):\n"
+                f"🍽️ Seats available at {venue_label} — Watch #{wid} ({format_size(size)}):\n"
                 + "\n".join(lines)
-                + f"\nלהזמנה: {link}"
+                + f"\nBook: {link}"
             )
 
     if new_alerts:
