@@ -28,6 +28,7 @@ MAX_PROBES_PER_RUN = 80
 MAX_RANGE_DAYS = 90
 DEFAULT_ANY_DAYS = 14
 DEFAULT_WEEKDAY_WINDOW_DAYS = 60
+STRICT_15_MIN_SLOTS = True
 
 URL_SLUG_RE = re.compile(
     r"(?:https?://)?(?:www\.)?ontopo\.com/[^/\s]+/[^/\s]+/page/([A-Za-z0-9_-]+)/?(?:\?[^\s]*)?(?:#[^\s]*)?",
@@ -392,22 +393,34 @@ def parse_times(raw: str) -> list[dict]:
     return specs
 
 
+def snap_to_15(mins: int, mode: str = "nearest") -> int:
+    if mode == "floor":
+        snapped = (mins // 15) * 15
+    elif mode == "ceil":
+        snapped = ((mins + 14) // 15) * 15
+    else:
+        snapped = ((mins + 7) // 15) * 15
+    return max(0, min(snapped, 23 * 60 + 45))
+
+
 def build_probe_times(time_specs: list[dict]) -> list[str]:
     probes: list[int] = []
     for spec in time_specs:
-        s, e = spec["start"], spec["end"]
-        if e - s <= 60:
-            probes.append((s + e) // 2)
+        s_grid = snap_to_15(spec["start"], "floor")
+        e_grid = snap_to_15(spec["end"], "ceil")
+        if e_grid - s_grid <= 60:
+            probes.append(min(e_grid, s_grid + 30))
         else:
-            cur = s + 30
-            while cur <= e:
+            cur = s_grid + 30
+            while cur <= e_grid:
                 probes.append(cur)
                 cur += 60
-            if e - probes[-1] > 45:
-                probes.append(e - 15)
+            if e_grid - probes[-1] > 45:
+                probes.append(snap_to_15(e_grid - 15, "floor"))
     # Deduplicate while preserving order
     unique = []
     for p in probes:
+        p = snap_to_15(p, "nearest")
         hhmm = f"{p // 60:02d}{p % 60:02d}"
         if hhmm not in unique:
             unique.append(hhmm)
@@ -766,7 +779,8 @@ def check_watches(data: dict, today: datetime.date) -> None:
                             continue
                         t_hhmm = str(opt.get("time") or "")
                         if not time_in_specs(t_hhmm, time_specs):
-                            continue
+                            if STRICT_15_MIN_SLOTS and int(t_hhmm[2:]) % 15 != 0:
+                                continue
 
                         slot_label = f"{t_hhmm[:2]}:{t_hhmm[2:]}"
                         area_label = area_name or area_text or area_id or "General"
